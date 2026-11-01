@@ -11,7 +11,7 @@
 ```powershell
 gh auth login                      # 交互登录；只需一次
 gh repo create dsh-file-history --public --source . --push
-git push origin v0.4.0             # 见第 2 步先打 tag
+git push origin v0.5.0             # 见第 2 步先打 tag
 ```
 
 > 私有仓库把 `--public` 换成 `--private`。安装方需要对应权限。
@@ -23,14 +23,14 @@ git push origin v0.4.0             # 见第 2 步先打 tag
 ```powershell
 git remote add origin git@github.com:cuteG41cute/dsh-file-history.git
 git push -u origin main
-git push origin v0.4.0
+git push origin v0.5.0
 ```
 
 ## 2. 打版本标签
 
 ```powershell
-git tag -a v0.4.0 -m "v0.4.0: per-project switch, status chip shows current footprint"
-git push origin v0.4.0
+git tag -a v0.5.0 -m "v0.5.0: per-project switch, status chip shows current footprint"
+git push origin v0.5.0
 ```
 
 ## 3. 发布后自检

@@ -50,6 +50,16 @@ node "$env:USERPROFILE\.dsh\profiles\web\node_modules\dsh-file-history\host-cont
    （「改为跟随全局默认」就是靠这条实现的）。
 4. **提交前别用"看起来很合理"的假设**：离线自测用替身，**证明不了真依赖的契约** ——
    真依赖语义由 `host-contract-check.mjs` 在 profile 内保证。这两条 bug 就是这么漏出去的。
+5. **settings 接口 0.1.7 起换了**（0.4.0 在 dsh 0.2.1-rc.5 上启动即失败的根因）：
+   0.1.5 用 `settings.register()/get()`；0.1.7+ 没有这两个方法，改为
+   - 导出 `Config`（schemastery schema，字段用 `.volatile()` 标记）；
+   - 读当前值用 `ctx.fiber.config`（volatile 字段是 wrapper，`.get()` 实时值）；
+   - 写设置用 `settings.mutate(<profile 条目 id>, ops, revision?)`，条目 id 从
+     `ctx.get('configEditor').entries()` 里按 `row.fiber === ctx.fiber` 取 `row.options.id`；
+     路径必须落在 volatile 字段下，否则报 `Config field "..." is not volatile`。
+   本插件用 `typeof ctx.settings.register === 'function'` 分代，两代同一份代码。
+6. **0.2.1 上 `webServer` 可能晚于插件 apply 就绪**：不要把它放进 `inject`（headless profile 没有
+   `webServer`，会永远 pending）；用 `ctx.get('webServer')` 探测 + `ctx.inject(['webServer'], ...)` 延迟挂载。
 
 ## 4. 本机环境注意事项
 

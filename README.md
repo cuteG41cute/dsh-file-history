@@ -18,6 +18,24 @@ DeepSeek Harness 的「**改前自动备份**」插件：让 agent 改文件这�
   **agent 知道备份系统的存在、位置与恢复方式**；
 - 运行状况标志：`.dsh-backup/_dsh-file-history/status.json`（时间戳每次备份/还原刷新）。
 
+## 兼容性
+
+| dsh | settings 接口 | 状态 |
+| --- | --- | --- |
+| 0.1.5-rc.x | `settings.register()` / `.get()` | ✅ 老路径 |
+| **0.1.7+（含 0.2.x）** | 无 register/get：`Config` + volatile 字段 + `settings.mutate(profileEntryId, ops)` | ✅ **0.5.0 起** |
+
+插件在运行时用 `typeof ctx.settings.register === 'function'` 自动分代，同一份代码两代都能跑：
+
+- 0.1.5：注册命名空间，开关写 `file-history` 命名空间；
+- 0.2.x：导出 `Config = fileHistorySettingsSchema`，读 `ctx.fiber.config`（volatile 字段 `.get()` 实时值），
+  写 `settings.mutate(<profile 条目 id>, ops)`（条目 id 从 `configEditor` 解析）。
+- 客户端面板路由在 0.2.x 上会**等 `webServer` 就绪后再挂载**（不把 `webServer` 放进 `inject`，
+  否则 headless profile 会一直 pending）。
+
+> 0.4.0 在 dsh 0.2.1-rc.5 上会因为 `ctx.settings.register is not a function` 启动即失败（整条插件不激活）。
+> 升级到 0.5.0 即可；无需改 `cordis.patch.yml`。
+
 ## 为什么需要它
 
 harness 原生只有 `dsh-atomic-write`（写入原子）和 `dsh-fs-observation-policy`（先读后写）——
@@ -50,8 +68,8 @@ harness 原生只有 `dsh-atomic-write`（写入原子）和 `dsh-fs-observation
 | `lib/client.js` | **客户端**半边：右上角「备份」状态芯片 + 悬停面板（实时流水 / 统计 / 总开关） |
 | `package.json` | 插件清单（`dsh.client` 段声明浏览器半边，依赖 `@deepseek-ai/cordis`、`@deepseek-ai/schemastery`） |
 | `install.ps1` | 安装/卸载到指定 dsh profile（写 `node_modules` + 登记 `cordis.patch.yml`，自动备份原文件） |
-| `selftest.mjs` | 离线自测：假 ctx 驱动已安装副本，60 项断言（宿主加载路径、schema 契约、客户端 RPC、项目级开关） |
-| `host-contract-check.mjs` | **真依赖**契约检查：在 profile 内加载真实 schemastery/timer 语义，9 项断言 |
+| `selftest.mjs` | 离线自测：假 ctx 驱动已安装副本，70 项断言（宿主加载路径、schema 契约、客户端 RPC、项目级开关、0.1.5/0.2.x 双模式） |
+| `host-contract-check.mjs` | **真依赖**契约检查：在 profile 内加载真实 schemastery/timer 语义，12 项断言 |
 | `monitor.ps1` | 命令行观测面板：一次看清 / `-Watch` 实时盯梢 / `-Scan` 扫全机 |
 | `after-restart-check.ps1` | 重启后体检：插件是否已加载、备份目录是否已创建 |
 | `verify.ps1` | 端到端验证：起一个独立 headless dsh，让真实 agent 改坏再还原 |
@@ -80,6 +98,9 @@ harness 原生只有 `dsh-atomic-write`（写入原子）和 `dsh-fs-observation
 2. **用到 `ctx.setTimeout` / `ctx.timeout` 就必须 `inject: ['tools','settings','timer']`。**
    这些方法由 `cordis-plugin-timer` 通过 `ctx.mixin` 混入，没 inject 会报
    `cannot get property "timer" without inject`；另外 `ctx.setTimeout` 已 deprecated，统一用 `ctx.timeout`。
+3. **settings 接口分两代（0.1.7 是分界线）**：0.1.5 有 `register()`/`get()`；0.1.7+ 没有，
+   改为「导出 `Config`（schemastery schema，字段标 `volatile`）+ 读 `ctx.fiber.config` +
+   写 `settings.mutate(profileEntryId, ops)`」。硬写老接口会 `TypeError` 让整条插件不激活。
 
 ## 安装
 
@@ -117,7 +138,7 @@ dsh plugin --profile web add github:cuteG41cute/dsh-file-history
 # 1) 装依赖（只有跑测试需要）
 npm install
 
-# 2) 离线自测，秒级，60 项断言（假 ctx）
+# 2) 离线自测，秒级，70 项断言（假 ctx，含 0.2.x 设置接口）
 node selftest.mjs
 
 # 3) 真依赖契约检查（仓库内或已安装目录都能跑；找不到 schemastery 会回退到 DSH profile 里那份）

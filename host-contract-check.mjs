@@ -76,7 +76,12 @@ ok('fileHistorySettingsSchema 是 schemastery Schema（可调用）', typeof sch
 ok('schema 由真实 schemastery 构造', schema instanceof schemaCtor || typeof schemaCtor.object === 'function')
 
 // 契约 2：宿主用 schema(值) 解析 —— 默认值与用户覆盖都要正确
-const defaults = schema({})
+// 注意：字段是 volatile 的，解析出来是原地更新的 wrapper（`.get()`），必须解包后再断言。
+const unwrap = (value) => (value !== null && value !== undefined && typeof value.get === 'function' ? value.get() : value)
+const plain = (config) => Object.fromEntries(Object.entries(config).map(([key, value]) => [key, unwrap(value)]))
+const defaults = plain(schema({}))
+ok('导出了 Cordis Config（与 schema 同一个）', mod.Config === mod.fileHistorySettingsSchema)
+ok('所有字段都是 volatile（0.2.x 表单可实时编辑）', Object.values(schema.dict).every((field) => field.meta && field.meta.volatile === true))
 ok(
   'schema({}) 解析出全部默认值',
   defaults.enabled === true &&
@@ -88,7 +93,7 @@ ok(
     defaults.gitignoreBackups === true,
   JSON.stringify(defaults),
 )
-const overridden = schema({ maxGenerations: 3, enabled: false, unknownKey: 1 })
+const overridden = plain(schema({ maxGenerations: 3, enabled: false, unknownKey: 1 }))
 ok('用户覆盖生效', overridden.maxGenerations === 3 && overridden.enabled === false, JSON.stringify(overridden))
 // schemastery 的 object schema 是宽松的（未知键原样保留），这是它的既定语义：
 // 后果只是用户在 settings.yaml 里多写的键会被透传，插件只读自己认识的键，不会因此出错。
@@ -114,8 +119,13 @@ try {
   const captured = {}
   const ctx = {
     settings: {
+      // 0.1.5 的顶层 get 是 feature detection 的一部分
+      get: () => (captured.schema ? captured.schema({}) : {}),
+      mutate: async () => {},
+      update: async () => {},
       register: (ns, sch) => {
         captured.ns = ns
+        captured.schema = sch
         sch({}) // 宿主 resolve 的核心动作
         return { get: () => sch({}), watch: () => () => {} }
       },
@@ -131,6 +141,30 @@ try {
 } catch (error) {
   applyError = error
   ok('apply() 在宿主调用约定下不抛异常且注册了命名空间', false, `${error.constructor.name}: ${error.message}`)
+}
+
+// 契约 6：0.2.x 模式（没有 register/get；settings 以 profile 条目 id + volatile config 工作）
+try {
+  const live = plain(schema({}))
+  const config = schema(live)
+  const fiber = { config }
+  const writes = []
+  const ctx = {
+    fiber,
+    settings: {
+      describe: () => [{ ns: 'dsh-file-history', revision: 1, value: live }],
+      mutate: async (ns, ops) => { writes.push({ ns, ops }) },
+    },
+    tools: { register: () => {} },
+    on: () => {},
+    get: (key) => (key === 'configEditor' ? { entries: () => [{ fiber, options: { id: 'dsh-file-history' } }] } : undefined),
+    timeout: () => () => {},
+    logger: {},
+  }
+  mod.apply(ctx, config)
+  ok('0.2.x：apply 不抛异常（无 register/get）', true)
+} catch (error) {
+  ok('0.2.x：apply 不抛异常（无 register/get）', false, `${error.constructor.name}: ${error.message}`)
 }
 
 const failed = results.filter((entry) => !entry.pass)

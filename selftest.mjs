@@ -69,6 +69,10 @@ async function callRoute(method, args) {
 let routeHeader
 const ctx = {
   settings: {
+    // 0.1.5 的顶层读写入口（插件用 register/get 做 feature detection）。
+    get: () => (ctx.settings.register.__scope ? ctx.settings.register.__scope.get() : {}),
+    mutate: (ns, ops) => (ctx.settings.register.__scope ? ctx.settings.register.__scope.mutate(ns, ops) : Promise.resolve()),
+    update: (patch) => (ctx.settings.register.__scope ? ctx.settings.register.__scope.update(patch) : Promise.resolve()),
     register: (ns, schema, options) => {
       capturedNs = ns
       capturedSchema = schema
@@ -148,11 +152,19 @@ ok(
   typeof capturedSchema === 'function' && typeof mod.fileHistorySettingsSchema === 'function' && typeof mod.fileHistorySettingsSchema.default === 'function',
   `typeof schema=${typeof capturedSchema}`,
 )
-const resolvedDefaults = typeof capturedSchema === 'function' ? capturedSchema({}) : {}
+const resolvedDefaultsRaw = typeof capturedSchema === 'function' ? capturedSchema({}) : {}
+// 字段是 volatile 的：解析结果是原地更新的 wrapper，断言前先解包（与 0.2.x 宿主一致）。
+const unwrapValue = (value) => (value !== null && value !== undefined && typeof value.get === 'function' ? value.get() : value)
+const resolvedDefaults = Object.fromEntries(Object.entries(resolvedDefaultsRaw).map(([key, value]) => [key, unwrapValue(value)]))
+ok('导出 Cordis Config（与 schema 同一个）', mod.Config === mod.fileHistorySettingsSchema)
 ok(
   'schema 能解析出全部默认值',
   resolvedDefaults.enabled === true && resolvedDefaults.maxGenerations === 5 && resolvedDefaults.maxFileBytes === 2 * 1024 * 1024 && resolvedDefaults.gitignoreBackups === true,
   JSON.stringify(resolvedDefaults),
+)
+ok(
+  '所有字段标记为 volatile（0.2.x 表单可实时编辑）',
+  typeof capturedSchema === 'function' && Object.values(capturedSchema.dict || {}).every((field) => field.meta && field.meta.volatile === true),
 )
 ok('注册了 tools/pre-execute 监听', typeof listeners['tools/pre-execute'] === 'function')
 ok('注册了 file_history 工具', Boolean(registered.file_history))
@@ -465,6 +477,98 @@ const badRoute = await callRoute('set-enabled', { enabled: 'yes' })
 ok('RPC 参数非法时返回错误而不是抛异常', badRoute.ok === false && badRoute.reason === 'bad-args', JSON.stringify(badRoute))
 const getOnly = await capturedRoute.handler({ method: 'GET', async *[Symbol.asyncIterator]() {} }, { writeHead() {}, end() {} })
 ok('RPC 路由只接受 POST', getOnly === undefined)
+
+// ── 14) dsh 0.2.x 模式：没有 register/get；config 是 volatile 实时值；写设置走条目 id ──
+// 这条是 0.4.0 在 0.2.1-rc.5 上启动即失败的回归测试。
+async function testNewSettingsApi() {
+  const project2 = await mkdtemp(path.join(tmpdir(), 'fh-proj2-'))
+  const header2 = { id: 'session-v2', cwd: project2, title: 'v2' }
+  const live = {
+    enabled: true,
+    projects: {},
+    maxFileBytes: 2 * 1024 * 1024,
+    maxGenerations: 5,
+    maxAgeDays: 30,
+    maxProjectBytes: 512 * 1024 * 1024,
+    announceInPrompt: true,
+    gitignoreBackups: true,
+  }
+  // 模拟 schemastery 的 volatile 字段：解析结果是原地更新的 wrapper。
+  const config = Object.fromEntries(Object.keys(live).map((key) => [key, { get: () => live[key] }]))
+  const fiber = { config }
+  const writes = []
+  const applyOp = (op) => {
+    if (op.path.length === 1) {
+      if (op.op === 'set') live[op.path[0]] = op.value
+      else delete live[op.path[0]]
+      return
+    }
+    if (op.path[0] === 'projects') {
+      const keyName = op.path[1]
+      if (op.op === 'set') live.projects[keyName] = op.value
+      else delete live.projects[keyName]
+    }
+  }
+  const tools = {}
+  const routes = []
+  const ctx2 = {
+    fiber,
+    settings: {
+      describe: () => [{ ns: 'dsh-file-history', revision: 1, value: live }],
+      // 0.2.x 用条目 id 作命名空间；不该出现 'file-history'
+      mutate: async (ns, ops) => { writes.push({ ns, ops }); for (const op of ops) applyOp(op) },
+    },
+    tools: { register: (definition) => { tools[definition.name] = definition } },
+    on: () => {},
+    get: (key) => {
+      if (key === 'configEditor') return { entries: () => [{ fiber, options: { id: 'dsh-file-history' } }] }
+      if (key === 'webServer') return { register: (route) => { routes.push(route); return () => {} } }
+      if (key === 'agents') return { get: (sid) => (sid === header2.id ? { session: { header: header2 } } : undefined) }
+      if (key === 'systemPrompt') return { section: () => {} }
+      return undefined
+    },
+    timeout: (fn) => setTimeout(fn, Math.min(1, 1)),
+    effect: (dispose) => dispose,
+    logger: {},
+  }
+  let error
+  try {
+    mod.apply(ctx2, config)
+  } catch (e) {
+    error = e
+  }
+  ok('0.2.x：apply() 不抛异常（无 register/get）', !error, error ? `${error.constructor.name}: ${error.message}` : '')
+  ok('0.2.x：file_history 工具已注册', Boolean(tools.file_history))
+  ok('0.2.x：RPC 路由已注册', routes.length === 1)
+
+  const post = async (method, args) => {
+    const route = routes[0]
+    if (!route) return { ok: false, reason: 'no-route' }
+    const chunks = []
+    await route.handler(
+      { method: 'POST', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ method, args })) } },
+      { writeHead(code) { this.code = code }, end(text) { chunks.push(text) } },
+    )
+    return JSON.parse(chunks.join(''))
+  }
+  const state2 = await post('state', { sessionId: header2.id })
+  ok('0.2.x：state 从 fiber config 读到值', state2.ok === true && state2.settings.enabled === true && state2.settings.scope === 'inherit', JSON.stringify(state2.settings))
+  const off2 = await post('set-enabled', { sessionId: header2.id, enabled: false, scope: 'project' })
+  ok(
+    '0.2.x：项目开关写 profile 条目 id（不是 file-history）',
+    off2.ok === true && writes.length === 1 && writes[0].ns === 'dsh-file-history' &&
+      writes[0].ops[0].path[0] === 'projects' && writes[0].ops[0].value === false,
+    JSON.stringify(writes[0]),
+  )
+  const state2b = await post('state', { sessionId: header2.id })
+  ok('0.2.x：写入后不重启也能读到新值', state2b.settings.enabled === false && state2b.settings.scope === 'project', JSON.stringify(state2b.settings))
+  const reset2 = await post('reset-project', { sessionId: header2.id })
+  ok('0.2.x：reset-project 用 unset 删覆盖', reset2.ok === true && writes[1].ops[0].op === 'unset', JSON.stringify(writes[1]))
+  await post('set-enabled', { sessionId: header2.id, enabled: true, scope: 'global' })
+  ok('0.2.x：全局开关写 enabled 路径', writes[2].ops[0].path[0] === 'enabled' && writes[2].ops[0].value === true)
+  await rm(project2, { recursive: true, force: true }).catch(() => {})
+}
+await testNewSettingsApi()
 
 // 清理
 await rm(project, { recursive: true, force: true }).catch(() => {})
