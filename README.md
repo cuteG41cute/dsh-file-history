@@ -113,6 +113,23 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Profile web -Force
 # 然后重启 dsh 服务 / 桌面版窗口
 ```
 
+### 开发模式：`-Link`（Junction 链接源码目录，改本插件自身时推荐）
+
+```powershell
+# 前提：先在源码目录装好运行时依赖——link 化后宿主按源码目录的真实路径解析裸导入，
+# 本插件静态 import @deepseek-ai/schemastery，源码目录没有 node_modules 就会在重启后加载失败
+npm install
+powershell -ExecutionPolicy Bypass -File install.ps1 -Link
+# 然后重启 dsh 服务 / 桌面版窗口
+```
+
+`-Link` 不复制文件：往 profile `package.json` 的 dependencies 写入
+`"dsh-file-history": "link:<源码目录绝对路径，正斜杠>"`，再用 `mklink /J` 建 Junction 指向源码仓库；
+目标路径若已有实体目录，会先改名 `.bak-<时间戳>` 移到 `<DshHome>\plugin-backups\`（避免被扫成重复插件）；
+已是链接时跳过复制、只确保登记条目（输出 `already linked`）。改完源码重启 dsh 即生效，无需重跑安装器。
+卸载 `-Remove` 对链接形态只用 `rmdir` 摘除链接本身并删掉 `package.json` 声明，**绝不递归删除**
+（那会沿链接删掉源码仓库）。默认（不带 `-Link`）的复制安装行为不变。
+
 ### 方式 B：pnpm 直接装（不落源码）
 
 ```powershell

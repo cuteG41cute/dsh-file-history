@@ -10,7 +10,7 @@
 | 项目 | 值 |
 | --- | --- |
 | 插件 | `dsh-file-history`（版本见 `package.json`） |
-| 已安装位置 | `~/.dsh/profiles/web/node_modules/dsh-file-history/`（宿主 `lib/index.js` + 客户端 `lib/client.js`） |
+| 已安装位置 | `~/.dsh/profiles/web/node_modules/dsh-file-history/`（宿主 `lib/index.js` + 客户端 `lib/client.js`）。2026-12-13 起为 **Junction 链接形态**，指向源码仓库 `C:\Users\twinblade\Documents\dsh-file-history`；`install.ps1 -Link` 可重建此形态 |
 | 加载登记 | `~/.dsh/profiles/web/cordis.patch.yml` 里的 `- id: dsh-file-history`（`inject: [tools, settings, timer, agents]`） |
 | 配置 | `~/.dsh/settings.yaml` → `file-history` 段（**热生效**，不用重启） |
 | 备份落点 | 项目内 `<项目根>/.dsh-backup/`；项目外文件落 `~/.dsh/file-history/` 兜底 |
@@ -19,7 +19,7 @@
 | RPC | `POST /dsh-file-history/api`（`state` / `set-enabled` / `reset-project`） |
 
 改了源码之后**必须重跑安装脚本 + 重启 dsh 服务**：宿主侧 `@deepseek-ai/cordis-plugin-hmr` 在
-`dsh-base` 里是 `disabled: true`，`cordis.patch.yml` 不会热加载新插件（客户端半边还需要刷新页面）。
+`dsh-base` 里是 `disabled: true`，`cordis.patch.yml` 不会热加载新插件（客户端半边还需要刷新页面）。例外：`-Link` 链接形态下 Junction 直指源码，改完源码**只需重启**、无需重跑安装脚本。
 
 ## 2. 三个入口验证（按"从轻到重"）
 
@@ -70,6 +70,9 @@ node "$env:USERPROFILE\.dsh\profiles\web\node_modules\dsh-file-history\host-cont
 - **别用 `FileHandle.read(buf, off, len, position)` 读日志**：在本机 Windows 上静默失败；
   用 `readFile()` + 尾部切片。**别写空 catch**：这个 bug 曾被 `catch { return [] }` 藏了半天。
 - 项目外文件的备份命中"最后一个用户目录"时，`~/.dsh/file-history` 会持续增长，靠 `maxAgeDays`/`maxProjectBytes` 收敛。
+- **不要在 Junction 上用 `Remove-Item -Recurse`**：Windows PowerShell 5.1 没有链接保护，递归删除会沿链接把源码仓库整个删掉。
+  `install.ps1 -Remove` 已改用 `cmd /c rmdir`（不带 `/s`）只摘链接本身；手工清理任何链接也一律用 `rmdir`。
+  开发可用 `install.ps1 -Link`（Junction 链接源码目录 + package.json `link:` 声明；源码目录需先 `npm install`，见 README）。
 
 ## 5. 现在可以放心依赖的行为
 
