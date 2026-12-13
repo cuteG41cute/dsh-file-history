@@ -1,6 +1,6 @@
 {
   "name": "dsh-file-history",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "DeepSeek Harness plugin: back up every file before an agent's write/edit overwrites it — per-project .dsh-backup/ with filename+timestamp, keeps the last N generations, plus a file_history restore tool and a top-bar status panel.",
   "type": "module",
   "main": "lib/index.js",
